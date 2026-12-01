@@ -11,7 +11,8 @@ test("the model reads the CV and offer, adapts to a free reply and resumes the s
     "Porównałam medianę czasu obsługi przed wdrożeniem i po nim. Wynik spadł z 10 do 7 minut.";
   const reply = [instruction, context, measurement].join(" ");
   const reportNote = {
-    summary: "Kandydatka porównała medianę czasu obsługi przed wdrożeniem i po nim.",
+    summary:
+      "Odpowiedź pokazuje użycie pomiaru przed i po wdrożeniu do oceny zmiany czasu obsługi.",
     quote: "Wynik spadł z 10 do 7 minut.",
     limit: "Odpowiedź nie wyjaśnia, ile zmiany wynikało z wdrożenia asystenta.",
   };
@@ -19,15 +20,44 @@ test("the model reads the CV and offer, adapts to a free reply and resumes the s
     "Jak przed wdrożeniem oceniliście przydatność asystenta do obsługi zgłoszeń?";
   const secondQuestion =
     "Jak w gotowej odpowiedzi sprawdzaliście, z którego dokumentu pochodził urywek?";
+  const nextReply =
+    "Sprawdzaliśmy odpowiedzi modelu, porównując cytat i identyfikator dokumentu źródłowego.";
+  const retriedNote = {
+    summary:
+      "Porównanie cytatu z identyfikatorem źródła pokazuje rozumienie, jak zweryfikować ugruntowanie odpowiedzi modelu.",
+    quote: "porównując cytat i identyfikator dokumentu źródłowego.",
+    limit: "Z odpowiedzi nie wynika osobista rola kandydatki w tej kontroli.",
+  };
   const status = page.locator('.interview-panel [role="status"]');
   const hourglass = status.locator("svg");
+  const recruiterReport = page.getByRole("tabpanel", { name: "Raport z rozmowy" });
+  const unavailable = recruiterReport.getByText(
+    /Chwilowy problem techniczny.*Analiza AI tej odpowiedzi/,
+  );
+  const retry = recruiterReport.getByRole("button", { name: "Ponowna analiza AI" });
   let submissions = 0;
+  let retries = 0;
   await page.route("**/api/interview-analysis", async (route) => {
     if (route.request().method() === "GET") {
       await route.fulfill({ json: { enabled: true } });
       return;
     }
     const input = route.request().postDataJSON();
+    if (input.purpose === "report") {
+      expect(input).toEqual({
+        purpose: "report",
+        current: { question: secondQuestion, reply: nextReply },
+      });
+      retries++;
+      await expect(retry).toBeDisabled();
+      const progress = recruiterReport
+        .getByRole("status")
+        .filter({ hasText: "AI ponownie analizuje odpowiedź." });
+      await expect(progress).toBeVisible();
+      await expect(progress.locator("svg")).toHaveCSS("animation-name", "none");
+      await route.fulfill(retries === 1 ? { status: 502 } : { json: { reportNote: retriedNote } });
+      return;
+    }
     expect(input.sources).toMatchObject({
       cv: expect.stringContaining("asystenta"),
       title: "AI Product Manager",
@@ -92,8 +122,6 @@ test("the model reads the CV and offer, adapts to a free reply and resumes the s
   await expect(next).toBeFocused();
   expect(submissions).toBe(2);
   await expect(page.getByText(context, { exact: false })).toHaveCount(0);
-  const nextReply =
-    "Sprawdzaliśmy odpowiedzi modelu, porównując cytat i identyfikator dokumentu źródłowego.";
   await page.getByLabel("Twoja odpowiedź").fill(nextReply);
   await page.getByRole("button", { name: "Zatwierdź odpowiedź" }).press("Enter");
   await expect(page.getByText(/Rozmowa korzysta z lokalnych reguł/)).toBeVisible();
@@ -118,13 +146,11 @@ test("the model reads the CV and offer, adapts to a free reply and resumes the s
   await expect(page).toHaveURL(/#\/app\/oferty$/);
   await page.goto("/#/app/kandydaci/" + applicationId);
   await page.getByRole("tab", { name: "Raport z rozmowy" }).click();
-  const recruiterReport = page.getByRole("tabpanel", { name: "Raport z rozmowy" });
   const note = recruiterReport.getByText(reportNote.summary, { exact: false });
   await expect(note).toBeVisible();
+  await expect(note).toContainText("Co odpowiedź pokazuje o umiejętnościach pracy z AI");
   await expect(note).toContainText(reportNote.limit);
-  await expect(
-    recruiterReport.getByText(/Chwilowy problem techniczny.*Analiza AI tej odpowiedzi/),
-  ).toBeVisible();
+  await expect(unavailable).toBeVisible();
   await expect(
     recruiterReport.getByText(/Ta odpowiedź nie daje wystarczających podstaw/),
   ).toHaveCount(0);
@@ -135,9 +161,36 @@ test("the model reads the CV and offer, adapts to a free reply and resumes the s
   await expect(
     recruiterReport.locator("details").first().getByText(reportNote.quote, { exact: false }),
   ).toBeVisible();
+  await retry.press("Enter");
+  await expect(unavailable).toBeVisible();
+  await expect(retry).toBeEnabled();
+  expect(retries).toBe(1);
+  await retry.press("Enter");
+  const updatedNote = recruiterReport.getByRole("status").filter({ hasText: retriedNote.summary });
+  await expect(updatedNote).toContainText(retriedNote.limit);
+  await expect(updatedNote).toBeFocused();
+  await expect(retry).toHaveCount(0);
+  await expect(unavailable).toHaveCount(0);
+  expect(retries).toBe(2);
   await page.reload();
   await page.getByRole("tab", { name: "Raport z rozmowy" }).click();
   await expect(note).toBeVisible();
+  await expect(updatedNote).toBeVisible();
+  const retriedRow = updatedNote.locator("..");
+  await retriedRow.getByText("Źródła i szczegóły interpretacji", { exact: true }).click();
+  await expect(
+    retriedRow.locator("details").getByText(retriedNote.quote, { exact: false }),
+  ).toBeVisible();
+  const missing = recruiterReport.getByRole("region", { name: "Czego nie ustalono" });
+  const area = missing.locator("details").first();
+  const trigger = area.locator("summary");
+  const reason = area.getByText(/^Do wyjaśnienia lub kontroli:/);
+  await expect(reason).toBeHidden();
+  await trigger.press("Enter");
+  await expect(reason).toBeVisible();
+  await expect(trigger).toBeFocused();
+  await trigger.press("Space");
+  await expect(reason).toBeHidden();
 });
 
 for (const width of [1280, 390, 320]) {
@@ -196,7 +249,24 @@ for (const width of [1280, 390, 320]) {
     await expect(
       panel.getByText("Przygotowałam formularz przyjmowania zgłoszeń.", { exact: true }),
     ).toBeVisible();
-    await expect(panel.getByText(/Sprawdzanie efektu — pytanie pominięte/)).toBeVisible();
+    const missing = panel.getByRole("region", { name: "Czego nie ustalono" });
+    const area = missing.locator("details").filter({ hasText: "Sprawdzanie efektu" });
+    const skipped = area.getByText("Pytanie pominięte.", { exact: true });
+    await expect(skipped).toBeHidden();
+    await area.locator("summary").press("Enter");
+    await expect(skipped).toBeVisible();
+    const sourceTitle = "Pełne źródła z momentu rozmowy";
+    await expect(missing.getByText(sourceTitle, { exact: true })).toHaveCount(0);
+    const sources = panel.locator("details.interview-report-sources");
+    const cv = sources.getByRole("heading", { name: "CV", exact: true });
+    await expect(cv).toBeHidden();
+    await sources.getByText(sourceTitle, { exact: true }).press("Enter");
+    await expect(cv).toBeVisible();
+    await expect(skipped).toBeVisible();
+    await sources.getByText(sourceTitle, { exact: true }).press("Space");
+    await expect(cv).toBeHidden();
+    await expect(skipped).toBeVisible();
+    await page.screenshot({ path: `artifacts/report-disclosures-${width}.png`, fullPage: true });
     await expect(
       panel.getByRole("heading", { name: "Kontrola przez osobę znającą rolę" }),
     ).toHaveCount(0);
@@ -209,7 +279,6 @@ for (const width of [1280, 390, 320]) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
       width,
     );
-    await page.screenshot({ path: `artifacts/interview-report-${width}.png`, fullPage: true });
   });
 }
 
@@ -314,6 +383,7 @@ for (const width of [1280, 390]) {
       page.getByText("Przygotowanie przykładów do testowania AI · odpowiedź 2", { exact: true }),
     ).toBeVisible();
     await expect(page.getByText(/Do wyjaśnienia lub kontroli:/)).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Czego nie ustalono" })).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
       width,
     );

@@ -92,6 +92,14 @@ describe("optional closed AI test", () => {
     expect(invited.applications.at(-1)!.optionalTest?.status).toBe("invited");
     expect(invited.applications.at(-1)!.optionalTest?.review).toBeUndefined();
     expect(parseState(serializeState(invited))).toEqual(invited);
+    const savedWithLabels = structuredClone(invited);
+    const savedQuestion = savedWithLabels.applications.at(-1)!.optionalTest!.questions[0];
+    savedQuestion.options[0] = "A. A) " + savedQuestion.options[0];
+    savedQuestion.options[1] = "B. " + savedQuestion.options[1];
+    const restored = parseState(serializeState(savedWithLabels));
+    expect(restored.applications.at(-1)!.optionalTest!.questions[0]).toEqual(
+      action.value.questions[0],
+    );
     invited.applications.at(-1)!.optionalTest!.review = {
       reviewer: "Wcześniejsza kontrola",
       minutes: 4,

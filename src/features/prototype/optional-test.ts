@@ -4,9 +4,17 @@ import { isSituationalQuestion } from "./interview-analysis.js";
 export const letters = ["A", "B", "C", "D"] as const;
 const letter = z.enum(letters);
 const text = z.string().trim().min(1).max(2000);
+
+export function testOptionText(value: string) {
+  const choiceLabels =
+    /^(?:(?:\*{1,2})?(?:\([A-D]\)|[A-D][.):]|[A-D]\s+[–—-])(?:\*{1,2})?(?:\s+|$))+/;
+  return value.trim().replace(choiceLabels, "").trim();
+}
+
+const optionText = z.string().transform(testOptionText).pipe(text);
 const questionContentSchema = z.object({
   question: text,
-  options: z.tuple([text, text, text, text]),
+  options: z.tuple([optionText, optionText, optionText, optionText]),
   correct: letter,
   explanation: text,
   checks: text,

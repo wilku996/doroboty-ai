@@ -468,7 +468,6 @@ export function reportItems(i: Interview) {
               : meaning,
       reply: t.reply,
       reportNote: t.reportNote === "unavailable" ? undefined : t.reportNote,
-      reportNoteUnavailable: t.reportNote === "unavailable",
       situational: isSituationalQuestion(t.question),
     };
   });

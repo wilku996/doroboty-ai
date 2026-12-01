@@ -43,11 +43,16 @@ export const testProposalInputSchema = z.object({
   sources: interviewSourcesSchema.omit({ cv: true }),
   turns: z.array(turnInput).min(1).max(8),
 });
+export const reportNoteInputSchema = z.object({
+  purpose: z.literal("report"),
+  current: turnInput.pick({ question: true }).extend({ reply: replySchema }),
+});
 
 export function isSituationalQuestion(question?: string) {
   return question?.startsWith("Zadanie sytuacyjne") ?? false;
 }
 export const analysisInputSchema = z.object({
+  purpose: z.never().optional(),
   sources: interviewSourcesSchema,
   turns: z.array(turnInput).max(7),
   current: turnInput.nullable(),
@@ -71,6 +76,7 @@ export const reportNoteSchema = z.object({
   limit: z.string().trim().min(1).max(300),
 });
 export type ReportNote = z.infer<typeof reportNoteSchema>;
+export const reportNoteResultSchema = z.object({ reportNote: reportNoteSchema.nullable() });
 export const savedReportNoteSchema = reportNoteSchema.nullable().or(z.literal("unavailable"));
 export type SavedReportNote = z.infer<typeof savedReportNoteSchema>;
 export const analysisResultSchema = analysisSchema.extend({

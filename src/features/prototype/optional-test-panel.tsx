@@ -15,6 +15,7 @@ import {
   letters,
   testResult,
   testInvitationSchema,
+  testOptionText,
   testProposalSchema,
   type OptionalTest,
   type TestQuestion,
@@ -150,7 +151,7 @@ export function OptionalTestPanel({ application }: { application: Application })
                 <p>{q.question}</p>
                 {q.options.map((option, i) => (
                   <p key={letters[i]}>
-                    {letters[i]}. {option}
+                    {letters[i]}. {testOptionText(option)}
                   </p>
                 ))}
                 <p>
@@ -200,7 +201,7 @@ export function OptionalTestPanel({ application }: { application: Application })
               <InterviewWaitIndicator>
                 {longWait
                   ? "To trwa więcej niż zazwyczaj. Model przetwarza odpowiedzi. Dziękujemy za cierpliwość."
-                  : "AI przygotowuje propozycję pytań do testu. Przewidywany czas oczekiwania to około minuty."}
+                  : "AI przygotowuje propozycję pytań do testu. Przewidywany czas oczekiwania: minuta."}
               </InterviewWaitIndicator>
             ) : proposalError ? (
               "Chwilowy problem techniczny. Spróbuj ponownie przygotować propozycję testu."
@@ -226,7 +227,7 @@ export function OptionalTestPanel({ application }: { application: Application })
               <p>{q.question}</p>
               {q.options.map((option, i) => (
                 <p key={letters[i]}>
-                  {letters[i]}. {option}
+                  {letters[i]}. {testOptionText(option)}
                 </p>
               ))}
               <p>
@@ -390,7 +391,7 @@ export function CandidateOptionalTest({ application }: { application: Applicatio
                     }
                   />
                   <span>
-                    {letters[i]}. {option}
+                    {letters[i]}. {testOptionText(option)}
                   </span>
                 </label>
               ))}

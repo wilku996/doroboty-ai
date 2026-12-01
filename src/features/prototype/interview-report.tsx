@@ -1,6 +1,114 @@
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { Button } from "@/components/ui/button";
 import type { Application } from "./model";
 import { reportItems, reportCoverage, type Interview } from "./interview";
+import {
+  interviewAnalysisPath,
+  interviewAnalysisTimeoutMs,
+  reportNoteResultSchema,
+} from "./interview-analysis";
+import { InterviewWaitIndicator } from "./interview-wait-indicator";
 import { OptionalTestPanel } from "./optional-test-panel";
+import { usePrototype } from "./store";
+
+function AnswerAnalysis({
+  applicationId,
+  position,
+  turn,
+  question,
+}: {
+  applicationId: string;
+  position: number;
+  turn: Interview["turns"][number];
+  question: string;
+}) {
+  const { run } = usePrototype();
+  const [pending, setPending] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  const retryButton = useRef<HTMLButtonElement>(null);
+  const result = useRef<HTMLParagraphElement>(null);
+  const restoreFocus = useRef(false);
+  const note = turn.reportNote;
+  const unavailable = note === "unavailable";
+
+  useEffect(() => () => request.current?.abort(), []);
+  useLayoutEffect(() => {
+    if (!unavailable && restoreFocus.current) {
+      if (document.activeElement === document.body) result.current?.focus();
+      restoreFocus.current = false;
+    }
+  }, [unavailable]);
+
+  async function retry() {
+    if (!unavailable || !turn.reply || request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setPending(true);
+    try {
+      const response = await fetch(interviewAnalysisPath, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ purpose: "report", current: { question, reply: turn.reply } }),
+        signal: AbortSignal.any([
+          controller.signal,
+          AbortSignal.timeout(interviewAnalysisTimeoutMs + 3000),
+        ]),
+      });
+      if (!response.ok) return;
+      const { reportNote } = reportNoteResultSchema.parse(await response.json());
+      if (controller.signal.aborted) return;
+      restoreFocus.current = retryButton.current === document.activeElement;
+      const saved = await run({
+        type: "report_note",
+        applicationId,
+        position,
+        turn,
+        note: reportNote,
+      });
+      if (!saved) restoreFocus.current = false;
+    } catch {
+      // The persisted unavailability keeps the action available after a failed attempt.
+    } finally {
+      request.current = null;
+      if (!controller.signal.aborted) setPending(false);
+    }
+  }
+
+  return (
+    <>
+      <p role="status" tabIndex={-1} ref={result}>
+        <strong>Co odpowiedź pokazuje o umiejętnościach pracy z AI</strong>
+        <br />
+        {unavailable ? (
+          pending ? (
+            <InterviewWaitIndicator>AI ponownie analizuje odpowiedź.</InterviewWaitIndicator>
+          ) : (
+            "Chwilowy problem techniczny. Analiza AI tej odpowiedzi jest niedostępna."
+          )
+        ) : note ? (
+          note.summary + " " + note.limit
+        ) : note === null ? (
+          "Odpowiedź nie daje wystarczających podstaw do oceny umiejętności pracy z AI."
+        ) : (
+          "Ta odpowiedź została zapisana bez notatki AI."
+        )}
+      </p>
+      {unavailable && (
+        <Button
+          className="justify-self-start whitespace-normal aria-disabled:bg-[var(--gui-control-disabled)] aria-disabled:text-[var(--gui-neutral-6)]"
+          variant="outline"
+          size="sm"
+          disabled={pending}
+          focusableWhenDisabled
+          onClick={retry}
+          ref={retryButton}
+        >
+          Ponowna analiza AI
+        </Button>
+      )}
+    </>
+  );
+}
 
 export function InterviewReport({
   application,
@@ -9,15 +117,19 @@ export function InterviewReport({
   application: Application;
   report: Interview;
 }) {
+  const missingHeadingId = useId();
   const rows = reportItems(report);
   const coverage = report.adaptiveFrom === undefined ? [] : reportCoverage(report);
-  const missing = rows.filter(
-    (row) =>
-      !row.reply ||
-      /^(?:nie wiem|nie pamiętam|brak (?:danych|informacji)|trudno powiedzieć)[.! ]*$/i.test(
-        row.reply,
-      ),
-  );
+  const incompleteAreas = coverage.filter((area) => !area.covered);
+  const missingRows = coverage.length
+    ? []
+    : rows.filter(
+        (row) =>
+          !row.reply ||
+          /^(?:nie wiem|nie pamiętam|brak (?:danych|informacji)|trudno powiedzieć)[.! ]*$/i.test(
+            row.reply,
+          ),
+      );
   return (
     <div className="interview-report">
       <h3>Raport z rozmowy</h3>
@@ -34,9 +146,8 @@ export function InterviewReport({
         wykonanie projektu i jego wyniki wymagają niezależnego potwierdzenia.
       </p>
       <h4>Co opisano w rozmowie</h4>
-      {rows
-        .filter((row) => row.reply)
-        .map((row, index) => (
+      {rows.map((row, index) =>
+        row.reply ? (
           <section key={index}>
             <h5>{row.label}</h5>
             <p>
@@ -46,17 +157,12 @@ export function InterviewReport({
             </p>
             <strong>Odpowiedź kandydata</strong>
             <blockquote>{row.reply}</blockquote>
-            <p>
-              <strong>Co oznacza odpowiedź</strong>
-              <br />
-              {row.reportNote
-                ? row.reportNote.summary + " " + row.reportNote.limit
-                : row.reportNote === null
-                  ? "Odpowiedź nie zawiera konkretu, który można ująć w krótkiej notatce."
-                  : row.reportNoteUnavailable
-                    ? "Chwilowy problem techniczny. Analiza AI tej odpowiedzi jest niedostępna."
-                    : "Ta odpowiedź została zapisana bez notatki AI."}
-            </p>
+            <AnswerAnalysis
+              applicationId={application.id}
+              position={index}
+              turn={report.turns[index]}
+              question={row.question}
+            />
             <details>
               <summary>Źródła i szczegóły interpretacji</summary>
               <p>
@@ -78,7 +184,8 @@ export function InterviewReport({
               )}
             </details>
           </section>
-        ))}
+        ) : null,
+      )}
       {rows.every((row) => !row.reply) && <p>Wszystkie pytania zostały pominięte.</p>}
       <OptionalTestPanel key={application.id} application={application} />
       {rows.some((row) => row.reply === null) && (
@@ -118,30 +225,32 @@ export function InterviewReport({
             ))}
         </>
       )}
-      <h4>Czego nie ustalono</h4>
-      {coverage.length
-        ? coverage
-            .filter((area) => !area.covered)
-            .map((area) => (
-              <p key={area.id}>
-                <strong>{area.label}</strong> —{" "}
-                {area.skipped && !area.facts.length ? "pytanie pominięte. " : ""}
-                {"Do wyjaśnienia lub kontroli: " +
-                  area.missingLabels.join(", ").toLocaleLowerCase("pl") +
-                  "."}
+      {(incompleteAreas.length > 0 || missingRows.length > 0) && (
+        <section aria-labelledby={missingHeadingId}>
+          <h4 id={missingHeadingId}>Czego nie ustalono</h4>
+          {incompleteAreas.map((area) => (
+            <details key={area.id}>
+              <summary>{area.label}</summary>
+              {area.skipped && !area.facts.length && <p>Pytanie pominięte.</p>}
+              <p>
+                Do wyjaśnienia lub kontroli: {area.missingLabels.join(", ").toLocaleLowerCase("pl")}
+                .
               </p>
-            ))
-        : missing.map((row, index) => (
-            <p key={index}>
-              <strong>{row.label}</strong> —{" "}
-              {row.reply ? "osoba nie podała informacji." : "pytanie pominięte."}
-            </p>
+            </details>
           ))}
+          {missingRows.map((row, index) => (
+            <details key={index}>
+              <summary>{row.label}</summary>
+              <p>{row.reply ? "Osoba nie podała informacji." : "Pytanie pominięte."}</p>
+            </details>
+          ))}
+        </section>
+      )}
       <p>
         Na podstawie tej rozmowy nie można ustalić jakości wykonanej pracy. Znaczenie wypowiedzi dla
         stanowiska jest interpretacją symulacji i wymaga sprawdzenia przez osobę znającą rolę.
       </p>
-      <details>
+      <details className="interview-report-sources">
         <summary>Pełne źródła z momentu rozmowy</summary>
         <h5>CV</h5>
         <p>{report.sources.cv}</p>

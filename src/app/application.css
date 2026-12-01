@@ -317,6 +317,10 @@
   cursor: pointer;
   text-decoration: underline;
 }
+.interview-report summary:focus-visible {
+  outline: 2px solid var(--gui-focus);
+  outline-offset: 4px;
+}
 .interview-panel details p,
 .interview-report details p {
   margin-top: 0.75rem;
@@ -336,6 +340,18 @@
 }
 .interview-report h5 {
   font-size: 1.15rem;
+}
+.interview-report-sources {
+  margin-top: 1rem;
+  padding: clamp(0.875rem, 3vw, 1.25rem);
+  border-radius: var(--gui-radius-s);
+  background: var(--gui-surface-muted);
+}
+.interview-report-sources > summary {
+  font-weight: 600;
+}
+.interview-report-sources h5 {
+  margin-top: 1rem;
 }
 .record-tabs:has(.record-tab:nth-child(3)) {
   flex-wrap: wrap;

@@ -104,6 +104,46 @@ describe("Vercel interview analysis", () => {
     expect(provider).toHaveBeenCalledTimes(3);
   });
 
+  it("retries only the selected reply and requires a grounded skill note or an explicit null", async () => {
+    vi.stubEnv("INTERVIEW_AI_ENABLED", "1");
+    vi.stubEnv("OPENAI_API_KEY", "test-key");
+    const current = { question: payload.current.question, reply };
+    const input = { purpose: "report", current };
+    const note = {
+      summary:
+        "Dobór kontekstu według typu sprawy pokazuje świadomość, jak ograniczyć szum dla modelu.",
+      quote: reply,
+      limit: "Opis nie wskazuje, jak sprawdzano trafność wyboru fragmentów.",
+    };
+    let output: { reportNote?: typeof note | null } = { reportNote: note };
+    const provider = vi.fn((_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body));
+      expect(JSON.parse(body.input)).toEqual(input);
+      expect(body.text.format.name).toBe("report_note");
+      expect(body.instructions).toContain("specific AI skill");
+      return Response.json({
+        status: "completed",
+        output: [
+          { type: "message", content: [{ type: "output_text", text: JSON.stringify(output) }] },
+        ],
+      });
+    });
+    vi.stubGlobal("fetch", provider);
+    const result = await POST(request({ ...payload, ...input }));
+    expect(result.status).toBe(200);
+    expect(await result.json()).toEqual(output);
+    output = { reportNote: { ...note, quote: "Nie ma tego w odpowiedzi." } };
+    expect((await POST(request(input))).status).toBe(502);
+    output = {};
+    expect((await POST(request(input))).status).toBe(502);
+    output = { reportNote: null };
+    expect(await (await POST(request(input))).json()).toEqual(output);
+    expect((await POST(request({ ...payload, purpose: "report", current: null }))).status).toBe(
+      400,
+    );
+    expect(provider).toHaveBeenCalledTimes(4);
+  });
+
   it("requests A–D questions from the model and rejects unsupported source quotes", async () => {
     vi.stubEnv("INTERVIEW_AI_ENABLED", "1");
     vi.stubEnv("OPENAI_API_KEY", "test-key");
@@ -122,7 +162,21 @@ describe("Vercel interview analysis", () => {
         output: [
           {
             type: "message",
-            content: [{ type: "output_text", text: JSON.stringify({ questions: [question] }) }],
+            content: [
+              {
+                type: "output_text",
+                text: JSON.stringify({
+                  questions: [
+                    {
+                      ...question,
+                      options: question.options.map(
+                        (option, index) => ["A.", "B)", "(C)", "**D.**"][index] + " " + option,
+                      ),
+                    },
+                  ],
+                }),
+              },
+            ],
           },
         ],
       });

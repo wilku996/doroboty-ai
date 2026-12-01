@@ -128,6 +128,7 @@ describe("local verification", () => {
         position: state.drafts[0].interview!.turns.length,
         questionId: t.id,
         reply: t.id === "own" ? "Napisałam formularz." : null,
+        reportNote: t.id === "own" ? "unavailable" : undefined,
       } as const;
       state = parseState(serializeState(transition(state, action)));
       expect(() => transition(state, action)).toThrow();
@@ -161,5 +162,34 @@ describe("local verification", () => {
       review,
     );
     expect(parseState(serializeState(state)).applications.at(-1)?.review).toEqual(review.review);
+    const note = {
+      type: "report_note",
+      applicationId: application.id,
+      position: 1,
+      turn: application.report!.turns[1],
+      note: null,
+    } as const;
+    expect(() =>
+      transition(transition(state, { type: "select_person", id: "employer-northstar" }), note),
+    ).toThrow();
+    expect(() =>
+      transition(state, { ...note, turn: { ...note.turn, reply: "Inna zapisana odpowiedź." } }),
+    ).toThrow();
+    expect(() =>
+      transition(state, {
+        ...note,
+        note: { summary: "Analiza.", quote: "Nie ma tego w odpowiedzi.", limit: "Brak opisu." },
+      }),
+    ).toThrow();
+    state = parseState(serializeState(transition(state, note)));
+    const updatedReport = state.applications.at(-1)?.report;
+    expect(updatedReport?.turns[1].reportNote).toBeNull();
+    expect(updatedReport).toEqual({
+      ...application.report,
+      turns: application.report!.turns.map((turn, index) =>
+        index === 1 ? { ...turn, reportNote: null } : turn,
+      ),
+    });
+    expect(() => transition(state, note)).toThrow();
   });
 });

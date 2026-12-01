@@ -69,7 +69,9 @@ for (const width of [1280, 390])
       if (++attempts === 1) {
         await route.fulfill({ status: 503 });
       } else {
-        await expect(status).toContainText("Przewidywany czas oczekiwania to około minuty.");
+        await expect(status).toHaveText(
+          "AI przygotowuje propozycję pytań do testu. Przewidywany czas oczekiwania: minuta.",
+        );
         await expect(hourglass).toBeVisible();
         await expect(hourglass).toHaveCSS("animation-name", width === 390 ? "none" : "spin");
         await expect(status).not.toContainText("To trwa więcej niż zazwyczaj.");
@@ -78,7 +80,16 @@ for (const width of [1280, 390])
           "To trwa więcej niż zazwyczaj. Model przetwarza odpowiedzi. Dziękujemy za cierpliwość.",
         );
         await expect(hourglass).toBeVisible();
-        await route.fulfill({ json: testProposalFixture });
+        await route.fulfill({
+          json: {
+            questions: testProposalFixture.questions.map((question) => ({
+              ...question,
+              options: question.options.map(
+                (option, index) => ["A.", "B)", "(C)", "**D.**"][index] + " " + option,
+              ),
+            })),
+          },
+        });
       }
     });
     await page.goto("/");
@@ -127,6 +138,10 @@ for (const width of [1280, 390])
     await page.screenshot({ path: `artifacts/optional-test-preview-${width}.png`, fullPage: true });
     await invite.click();
     await expect(panel.getByText(/Zaproszenie do testu zapisane/)).toBeVisible();
+    await panel.getByText("Pytania i klucz zatwierdzonego testu", { exact: true }).click();
+    await expect(
+      panel.getByText("B. Wskaż brak numeru i poproś o jego uzupełnienie.", { exact: true }),
+    ).toBeVisible();
     await page.reload();
     await page.getByRole("tab", { name: "Raport z rozmowy" }).click();
     await expect(panel.getByText(/Zaproszenie do testu zapisane/)).toBeVisible();

@@ -29,9 +29,11 @@ import {
   isGroundedAnalysis,
   isGroundedReportNote,
   questionPlanSchema,
+  reportNoteSchema,
   savedReportNoteSchema,
   type InterviewAnalysis,
   type QuestionPlan,
+  type ReportNote,
   type SavedReportNote,
 } from "./interview-analysis";
 import { isSituationalQuestion } from "./interview-ai-skills";
@@ -272,6 +274,13 @@ export type Action =
       nextPlan?: QuestionPlan | null;
     }
   | { type: "report_review"; applicationId: string; review: z.infer<typeof reviewSchema> }
+  | {
+      type: "report_note";
+      applicationId: string;
+      position: number;
+      turn: Pick<Interview["turns"][number], "id" | "question" | "reply">;
+      note: ReportNote | null;
+    }
   | { type: "test_propose"; applicationId: string; value: TestProposal }
   | { type: "test_invite"; applicationId: string; value: z.infer<typeof testInvitationSchema> }
   | { type: "test_skip"; applicationId: string }
@@ -565,13 +574,29 @@ export function transition(
         test.completedAt = now;
       }
     }
-  } else if (action.type === "report_review") {
+  } else if (action.type === "report_review" || action.type === "report_note") {
     const reviewer = employer();
     const a = s.applications.find(
       (x) => x.id === action.applicationId && x.companyId === reviewer.companyId,
     );
     if (!a?.report) return fail("Raport nie jest dostępny.");
-    a.review = reviewSchema.parse(action.review);
+    if (action.type === "report_review") {
+      a.review = reviewSchema.parse(action.review);
+    } else {
+      const current = a.report.turns[action.position];
+      if (
+        !current?.reply ||
+        current.reportNote !== "unavailable" ||
+        current.id !== action.turn.id ||
+        current.question !== action.turn.question ||
+        current.reply !== action.turn.reply
+      )
+        return fail("Odpowiedź nie jest już dostępna do ponownej analizy.");
+      const note = reportNoteSchema.nullable().parse(action.note);
+      if (note && !isGroundedReportNote(note, current.reply))
+        return fail("Notatka AI musi odnosić się do zapisanej odpowiedzi.");
+      current.reportNote = note;
+    }
   } else if (action.type === "stage" || action.type === "withdraw") {
     const application = s.applications.find((x) => x.id === action.applicationId);
     if (!application) return fail("Nie znaleziono aplikacji.");
