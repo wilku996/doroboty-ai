@@ -3,6 +3,7 @@ import { initialState, transition } from "../../src/features/prototype/model";
 import { nextQuestion } from "../../src/features/prototype/interview";
 import { STORAGE_KEY } from "../../src/features/prototype/storage";
 import { readScenario } from "./scenario-storage";
+import { testProposalFixture } from "../fixtures/ai-test-proposal";
 
 function scenario() {
   let state = transition(initialState(), { type: "select_person", id: "candidate-anna" });
@@ -51,6 +52,35 @@ for (const width of [1280, 390])
   test(`preview and approve optional test before invitation at ${width}px`, async ({ page }) => {
     const { state, applicationId } = scenario();
     await page.setViewportSize({ width, height: 900 });
+    await page.emulateMedia({ reducedMotion: width === 390 ? "reduce" : "no-preference" });
+    const panel = page.getByRole("region", { name: "Dodatkowy test A–D", exact: true });
+    const status = panel.locator('[role="status"]').first();
+    const hourglass = status.locator("svg");
+    let attempts = 0;
+    await page.route("**/api/interview-analysis", async (route) => {
+      const input = route.request().postDataJSON();
+      expect(input.purpose).toBe("test");
+      expect(input.sources).not.toHaveProperty("cv");
+      expect(
+        input.turns.some(
+          (turn: { reply: string | null }) => turn.reply === "Wysłał sprawę do człowieka.",
+        ),
+      ).toBe(true);
+      if (++attempts === 1) {
+        await route.fulfill({ status: 503 });
+      } else {
+        await expect(status).toContainText("Przewidywany czas oczekiwania to około minuty.");
+        await expect(hourglass).toBeVisible();
+        await expect(hourglass).toHaveCSS("animation-name", width === 390 ? "none" : "spin");
+        await expect(status).not.toContainText("To trwa więcej niż zazwyczaj.");
+        await page.clock.fastForward(60_001);
+        await expect(status).toHaveText(
+          "To trwa więcej niż zazwyczaj. Model przetwarza odpowiedzi. Dziękujemy za cierpliwość.",
+        );
+        await expect(hourglass).toBeVisible();
+        await route.fulfill({ json: testProposalFixture });
+      }
+    });
     await page.goto("/");
     await page.evaluate(({ key, state }) => localStorage.setItem(key, JSON.stringify(state)), {
       key: STORAGE_KEY,
@@ -59,8 +89,19 @@ for (const width of [1280, 390])
     await page.goto("/#/app/kandydaci/" + applicationId);
     await page.reload();
     await page.getByRole("tab", { name: "Raport z rozmowy" }).click();
-    const panel = page.getByRole("region", { name: "Dodatkowy test A–D", exact: true });
+    await expect(panel.getByRole("heading", { name: "Podgląd pytania 1" })).toHaveCount(0);
+    await panel.getByRole("button", { name: "Przygotuj propozycję testu z AI" }).click();
+    await expect(panel.getByText(/Chwilowy problem techniczny/)).toBeVisible();
+    await expect(hourglass).toHaveCount(0);
+    await expect(panel.getByRole("heading", { name: "Podgląd pytania 1" })).toHaveCount(0);
+    await page.clock.install();
+    await panel.getByRole("button", { name: "Spróbuj ponownie" }).click();
     await expect(panel.getByRole("heading", { name: "Podgląd pytania 1" })).toBeVisible();
+    await expect(status).toBeHidden();
+    await page.reload();
+    await page.getByRole("tab", { name: "Raport z rozmowy" }).click();
+    await expect(panel.getByRole("heading", { name: "Podgląd pytania 1" })).toBeVisible();
+    expect(attempts).toBe(2);
     await expect(
       panel.getByText("B. Wskaż brak numeru i poproś o jego uzupełnienie.", { exact: true }),
     ).toBeVisible();

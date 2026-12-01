@@ -76,7 +76,7 @@ describe("plain-language report explanations", () => {
     };
     expect(explainReply(text, custom).every((item) => !item.roleQuote)).toBe(true);
   });
-  it("updates presentation of old transcripts without modifying their content or falsely listing recognized details as absent", () => {
+  it("retains old transcripts without inventing notes or falsely listing recognized details as absent", () => {
     const transcript: Interview = {
       version: 1,
       adaptiveFrom: 0,
@@ -90,7 +90,9 @@ describe("plain-language report explanations", () => {
       })),
     };
     const before = JSON.stringify(transcript);
-    expect(reportItems(transcript)[3].explanations[0].summary).toContain("testowanie AI");
+    const row = reportItems(transcript)[3];
+    expect(row.reply).toBe(replies[3]);
+    expect(row.reportNote).toBeUndefined();
     const coverage = reportCoverage(transcript);
     expect(coverage.find((area) => area.id === "effect")?.missingLabels).not.toContain(
       "Przygotowanie przykładów do testowania AI",

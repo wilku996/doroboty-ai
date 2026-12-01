@@ -1,8 +1,9 @@
-import { useRef, useState, useLayoutEffect } from "react";
+import { useEffect, useRef, useState, useLayoutEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Textarea } from "@/components/ui/textarea";
 import {
+  canUseQuestionPlan,
   evidence,
   isBasicQuestion,
   nextQuestion,
@@ -12,7 +13,34 @@ import {
   type Interview,
   type Sources,
 } from "./interview";
+import { isSituationalQuestion } from "./interview-ai-skills";
+import {
+  analysisResultSchema,
+  interviewAnalysisPath,
+  interviewAnalysisTimeoutMs,
+  isGroundedAnalysis,
+  type analysisInputSchema,
+} from "./interview-analysis";
 import { usePrototype } from "./store";
+import { InterviewWaitIndicator } from "./interview-wait-indicator";
+import type { z } from "zod";
+
+async function planInterview(input: z.infer<typeof analysisInputSchema>, signal: AbortSignal) {
+  try {
+    const response = await fetch(interviewAnalysisPath, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(interviewAnalysisTimeoutMs + 3000)]),
+    });
+    if (!response.ok) return;
+    const result = analysisResultSchema.safeParse(await response.json());
+    if (result.success && isGroundedAnalysis(result.data, input.current?.reply ?? null))
+      return result.data;
+  } catch {
+    // Rule-based scheduling remains available if the request fails.
+  }
+}
 
 type Props = {
   jobId: string;
@@ -35,6 +63,11 @@ export function InterviewPanel({
   const { run, issue } = usePrototype();
   const [open, setOpen] = useState(false);
   const [reply, setReply] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [usedFallback, setUsedFallback] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  const availability = useRef<Promise<boolean> | null>(null);
+  const latestAnswer = useRef(applicationAnswer);
   const heading = useRef<HTMLHeadingElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const pendingFocus = useRef(false);
@@ -43,34 +76,115 @@ export function InterviewPanel({
   const needsBasics =
     interview && interview.turns.filter((turn) => isBasicQuestion(turn.id)).length < 5;
   const active = open && !stale && question && interview;
+  useEffect(() => {
+    const controller = new AbortController();
+    availability.current = fetch(interviewAnalysisPath, {
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(2000)]),
+    })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((status) => status?.enabled === true)
+      .catch(() => false);
+    return () => controller.abort();
+  }, []);
+  useLayoutEffect(() => {
+    latestAnswer.current = applicationAnswer;
+  }, [applicationAnswer]);
+  useLayoutEffect(() => () => request.current?.abort(), []);
   useLayoutEffect(() => {
     if (!pendingFocus.current) return;
     (active || !trigger.current ? heading.current : trigger.current)?.focus();
     pendingFocus.current = false;
   }, [active, open, interview]);
-  async function start() {
-    if (await run({ type: "interview_start", jobId, answer: applicationAnswer })) {
-      pendingFocus.current = true;
-      setOpen(true);
-      if (stale || !interview) setReply("");
-      onAttach(false);
+  async function withPending(operation: (signal: AbortSignal) => Promise<void>) {
+    if (request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setSaving(true);
+    try {
+      await operation(controller.signal);
+    } finally {
+      request.current = null;
+      if (!controller.signal.aborted) setSaving(false);
     }
   }
-  async function record(value: string | null) {
+  function start() {
+    return withPending(async (signal) => {
+      const opening = !interview || stale;
+      const useModel = opening && (await availability.current);
+      const result =
+        useModel && (await planInterview({ sources, turns: [], current: null }, signal));
+      const plan = result && result.next;
+      const accepted = plan && canUseQuestionPlan({ sources, turns: [] }, plan);
+      if (signal.aborted) return;
+      const saved = await run({
+        type: "interview_start",
+        jobId,
+        answer: latestAnswer.current,
+        opening: plan && accepted ? { sources, plan } : undefined,
+      });
+      if (saved && !signal.aborted) {
+        pendingFocus.current = true;
+        setOpen(true);
+        if (opening) {
+          setReply("");
+          setUsedFallback(!!useModel && !accepted);
+        }
+        onAttach(false);
+      }
+    });
+  }
+  function record(value: string | null) {
     if (!interview || !question) return;
-    if (
-      await run({
+    return withPending(async (signal) => {
+      const current = {
+        id: question.id,
+        question: prompt(sources, question),
+        reply: value?.trim() ?? null,
+      };
+      const useModel = await availability.current;
+      const result = useModel
+        ? await planInterview(
+            {
+              sources,
+              turns: reportItems(interview).map((item, index) => ({
+                id: interview.turns[index].id,
+                question: item.question,
+                reply: item.reply,
+              })),
+              current,
+            },
+            signal,
+          )
+        : undefined;
+      const accepted =
+        result &&
+        canUseQuestionPlan({ sources, turns: [...interview.turns, current] }, result.next);
+      if (signal.aborted) return;
+      const saved = await run({
         type: "interview_reply",
         jobId,
-        answer: applicationAnswer,
+        answer: latestAnswer.current,
         position: interview.turns.length,
         questionId: question.id,
-        reply: value,
-      })
-    ) {
-      pendingFocus.current = true;
-      setReply("");
-    }
+        displayedPrompt: current.question,
+        reply: current.reply,
+        analysis:
+          result && current.reply && !isSituationalQuestion(current.question)
+            ? { evidence: result.evidence }
+            : undefined,
+        reportNote: current.reply
+          ? result?.reportNote === undefined
+            ? "unavailable"
+            : result.reportNote
+          : undefined,
+        nextPlan: accepted ? result?.next : undefined,
+      });
+      if (saved && !signal.aborted) {
+        pendingFocus.current = true;
+        setReply("");
+        setUsedFallback(!!useModel && !accepted);
+      }
+    });
   }
   const context = active && evidence(sources, question);
   return (
@@ -81,6 +195,17 @@ export function InterviewPanel({
       <h3 id="verification-heading" ref={heading} tabIndex={-1}>
         {active ? prompt(sources, question) : "Zweryfikuj się"}
       </h3>
+      <p className="application-help" role="status" hidden={!saving && !usedFallback}>
+        {saving ? (
+          <InterviewWaitIndicator>
+            {active
+              ? "Zapisujemy odpowiedź i dobieramy następne pytanie."
+              : "Przygotowujemy pierwsze pytanie."}
+          </InterviewWaitIndicator>
+        ) : usedFallback ? (
+          "Nie udało się dobrać pytania z pomocą AI. Rozmowa korzysta z lokalnych reguł."
+        ) : null}
+      </p>
       {active && context ? (
         <>
           <p className="application-help">
@@ -94,13 +219,6 @@ export function InterviewPanel({
                 " z maks. 3"}{" "}
             · {question.label}
           </p>
-          {question.context && (
-            <p>
-              <strong>Twoja wcześniejsza odpowiedź · pytanie {question.context.turn}</strong>
-              <br />
-              {question.context.text}
-            </p>
-          )}
           {context.cv && (
             <p>
               <strong>Fragment CV</strong>
@@ -119,19 +237,21 @@ export function InterviewPanel({
               rows={4}
               maxLength={2000}
               value={reply}
+              readOnly={saving}
               onChange={(e) => setReply(e.target.value)}
             />
           </label>
           <div className="application-actions">
-            <Button type="button" disabled={!reply.trim()} onClick={() => record(reply)}>
+            <Button type="button" disabled={saving || !reply.trim()} onClick={() => record(reply)}>
               Zatwierdź odpowiedź
             </Button>
-            <Button type="button" variant="outline" onClick={() => record(null)}>
+            <Button type="button" variant="outline" disabled={saving} onClick={() => record(null)}>
               Pomiń pytanie
             </Button>
             <Button
               type="button"
               variant="ghost"
+              disabled={saving}
               onClick={() => {
                 pendingFocus.current = true;
                 setOpen(false);
@@ -144,12 +264,15 @@ export function InterviewPanel({
       ) : (
         <>
           <p>
-            W dobrowolnej rozmowie opiszesz swoją pracę nad projektem. Lokalna symulacja asystenta
-            zada 5 pytań podstawowych. Jeśli wcześniejsza odpowiedź wyjaśni planowany temat,
-            dobierze inne pytanie o umiejętności AI. Asystent sam zdecyduje, czy potrzebne są
-            dodatkowe wyjaśnienia — może zadać od 0 do 3 dopytań. Łącznie rozmowa obejmie od 5 do 8
-            pytań. Po wysłaniu aplikacji rekruter firmy {company} otrzyma raport, jeśli go
-            dołączysz.
+            W dobrowolnej rozmowie opiszesz swoją pracę nad projektem. Asystent zada 5 pytań
+            podstawowych. Jeśli wcześniejsza odpowiedź wyjaśni planowany temat, dobierze inne
+            pytanie o umiejętności AI. Asystent sam zdecyduje, czy potrzebne są dodatkowe
+            wyjaśnienia — może zadać od 0 do 3 dopytań. Łącznie rozmowa obejmie od 5 do 8 pytań. Po
+            wysłaniu aplikacji rekruter firmy {company} otrzyma raport, jeśli go dołączysz.
+          </p>
+          <p className="application-help">
+            Używaj wyłącznie fikcyjnych danych. Gdy analiza AI jest włączona, OpenAI otrzyma treść
+            CV, ofertę oraz pytania i odpowiedzi z tej rozmowy.
           </p>
           {stale && (
             <p>
@@ -181,7 +304,7 @@ export function InterviewPanel({
               </label>
             </>
           ) : (
-            <Button ref={trigger} type="button" variant="outline" onClick={start}>
+            <Button ref={trigger} type="button" variant="outline" disabled={saving} onClick={start}>
               {stale
                 ? "Rozpocznij na aktualnych źródłach"
                 : interview

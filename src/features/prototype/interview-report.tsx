@@ -1,7 +1,6 @@
 import type { Application } from "./model";
 import { reportItems, reportCoverage, type Interview } from "./interview";
 import { OptionalTestPanel } from "./optional-test-panel";
-import { briefExplanation } from "./interview-explanations";
 
 export function InterviewReport({
   application,
@@ -22,7 +21,14 @@ export function InterviewReport({
   return (
     <div className="interview-report">
       <h3>Raport z rozmowy</h3>
-      <p>Lokalna symulacja · {report.sources.title}</p>
+      <p>
+        {report.openingPlan ||
+        report.turns.some((turn) => turn.analysis || turn.reportNote || turn.nextPlan !== undefined)
+          ? "Rozmowa wspierana przez AI"
+          : "Lokalna symulacja"}
+        {" · "}
+        {report.sources.title}
+      </p>
       <p>
         Rozmowa dokumentuje to, co osoba aplikująca powiedziała o swojej pracy. Samodzielne
         wykonanie projektu i jego wyniki wymagają niezależnego potwierdzenia.
@@ -43,9 +49,13 @@ export function InterviewReport({
             <p>
               <strong>Co oznacza odpowiedź</strong>
               <br />
-              {row.situational
-                ? "To odpowiedź na zadanie sytuacyjne. Opis proponowanego działania nie potwierdza wykonania takiej pracy w projekcie."
-                : briefExplanation(row.explanations)}
+              {row.reportNote
+                ? row.reportNote.summary + " " + row.reportNote.limit
+                : row.reportNote === null
+                  ? "Odpowiedź nie zawiera konkretu, który można ująć w krótkiej notatce."
+                  : row.reportNoteUnavailable
+                    ? "Chwilowy problem techniczny. Analiza AI tej odpowiedzi jest niedostępna."
+                    : "Ta odpowiedź została zapisana bez notatki AI."}
             </p>
             <details>
               <summary>Źródła i szczegóły interpretacji</summary>
@@ -59,24 +69,13 @@ export function InterviewReport({
                 <br />
                 {row.role}
               </p>
-              {row.explanations.map((explanation) => (
-                <div key={explanation.summary}>
-                  <p>
-                    <strong>Fragment odpowiedzi</strong>
-                    <br />
-                    {explanation.quote}
-                  </p>
-                  <p>
-                    <strong>Powiązany fragment oferty</strong>
-                    <br />
-                    {explanation.roleQuote ||
-                      "Nie rozpoznano bezpośredniego powiązania z zapisaną ofertą. Znaczenie dla tej roli wymaga kontroli."}
-                  </p>
-                  <p>{explanation.summary}</p>
-                  <p>{explanation.relevance}</p>
-                  <p>{explanation.limit}</p>
-                </div>
-              ))}
+              {row.reportNote && (
+                <p>
+                  <strong>Fragment odpowiedzi</strong>
+                  <br />
+                  {row.reportNote.quote}
+                </p>
+              )}
             </details>
           </section>
         ))}
@@ -96,8 +95,8 @@ export function InterviewReport({
         <>
           <h4>Obszary opisane w odpowiedziach</h4>
           <p>
-            Jedna odpowiedź może dotyczyć kilku obszarów. Poniżej wskazano fragmenty rozpoznane
-            przez lokalną symulację; ich znaczenie wymaga kontroli osoby znającej rolę.
+            Jedna odpowiedź może dotyczyć kilku obszarów. Osoba znająca rolę może sprawdzić
+            znaczenie rozpoznanych fragmentów w pełnym zapisie rozmowy.
           </p>
           {coverage
             .filter((area) => area.facts.length)

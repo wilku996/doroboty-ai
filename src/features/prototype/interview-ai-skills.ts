@@ -1,6 +1,12 @@
 import type { Interview } from "./interview";
+import { isSituationalQuestion, type AnalysisDetail } from "./interview-analysis";
 
-type Detail = { label: string; ask: string; matches: (text: string) => boolean };
+type Detail = {
+  detail: AnalysisDetail;
+  label: string;
+  ask: string;
+  matches: (text: string) => boolean;
+};
 const has = (text: string, ...patterns: RegExp[]) => patterns.every((p) => p.test(text));
 const split = (text: string) => text.split(/(?<=[.!?])\s+|\n+/).filter(Boolean);
 const normalize = (text: string) =>
@@ -18,6 +24,7 @@ export function aiSkillCoverage(interview: Interview) {
   const details: Record<string, Detail[]> = {
     goal: [
       {
+        detail: "feasibility",
         label: "Sprawdzenie przydatności AI do zadania",
         ask: ticketAssistant
           ? "Jak przed wdrożeniem sprawdziliście na przykładowych zgłoszeniach, czy model AI nadaje się do wybranego zadania?"
@@ -34,6 +41,7 @@ export function aiSkillCoverage(interview: Interview) {
     ],
     own: [
       {
+        detail: "missingInput",
         label: "Instrukcja modelu przy brakujących danych",
         ask: "Jaką instrukcję otrzymywał model AI na sytuację, gdy w zgłoszeniu brakowało informacji potrzebnych do przygotowania odpowiedzi?",
         matches: (text) =>
@@ -45,6 +53,7 @@ export function aiSkillCoverage(interview: Interview) {
           ),
       },
       {
+        detail: "ownChange",
         label: "Własna zmiana instrukcji lub konfiguracji modelu",
         ask: "Opisz jedną własną zmianę w instrukcji lub konfiguracji modelu AI.",
         matches: (text) =>
@@ -58,6 +67,7 @@ export function aiSkillCoverage(interview: Interview) {
     ],
     ai: [
       {
+        detail: "contextSelection",
         label: "Dobór informacji dla modelu",
         ask: "Jak wybieraliście informacje przekazywane modelowi AI do przygotowania odpowiedzi?",
         matches: (text) =>
@@ -70,6 +80,7 @@ export function aiSkillCoverage(interview: Interview) {
           ),
       },
       {
+        detail: "sourceCheck",
         label: "Sprawdzenie źródła informacji modelu",
         ask: "Jak sprawdzaliście, z którego materiału źródłowego pochodzi informacja w odpowiedzi modelu AI?",
         matches: (text) =>
@@ -84,6 +95,7 @@ export function aiSkillCoverage(interview: Interview) {
     ],
     effect: [
       {
+        detail: "testExamples",
         label: "Przygotowanie przykładów do testowania AI",
         ask: "Jak przygotowaliście przykłady testowe pozwalające wykryć niepoprawne odpowiedzi modelu AI?",
         matches: (text) =>
@@ -96,6 +108,7 @@ export function aiSkillCoverage(interview: Interview) {
           ),
       },
       {
+        detail: "accuracyCheck",
         label: "Ocena poprawności odpowiedzi AI",
         ask: "Po czym w testach rozpoznawaliście, że odpowiedź modelu AI jest poprawna?",
         matches: (text) =>
@@ -110,6 +123,7 @@ export function aiSkillCoverage(interview: Interview) {
     ],
     limits: [
       {
+        detail: "observedError",
         label: "Konkretny błąd modelu AI",
         ask: `Opisz konkretny błąd modelu wykryty podczas pracy nad ${context}.`,
         matches: (text) =>
@@ -120,6 +134,7 @@ export function aiSkillCoverage(interview: Interview) {
           ),
       },
       {
+        detail: "errorFix",
         label: "Zmiana po wykryciu błędu AI",
         ask: "Jaką zmianę wprowadziliście w rozwiązaniu AI po wykryciu tego błędu?",
         matches: (text) =>
@@ -137,7 +152,7 @@ export function aiSkillCoverage(interview: Interview) {
     details.own[0].ask =
       "Jaką instrukcję otrzymywał model AI, gdy brakowało danych potrzebnych do wykonania zadania?";
   const excerpts = interview.turns.flatMap((turn, index) =>
-    split(isSituationalQuestion(turn.question) ? "" : (turn.reply ?? ""))
+    split(turn.analysis || isSituationalQuestion(turn.question) ? "" : (turn.reply ?? ""))
       .filter(
         (text) =>
           !normalize(cv).includes(normalize(text)) &&
@@ -147,26 +162,32 @@ export function aiSkillCoverage(interview: Interview) {
       )
       .map((text) => ({ text, turn: index + 1 })),
   );
+  const semantic = interview.turns.flatMap((turn, index) =>
+    (turn.analysis?.evidence ?? [])
+      .filter(({ quote }) => !normalize(cv).includes(normalize(quote)))
+      .map(({ detail, quote }) => ({ detail, text: quote, turn: index + 1 })),
+  );
   return Object.entries(details).map(([id, catalog]) => {
     const unknown = catalog.filter((detail) => !split(cv).some(detail.matches));
     const facts = unknown.flatMap((detail) => {
-      const match = excerpts.find(({ text }) => detail.matches(text));
-      return match ? [{ ...match, label: detail.label }] : [];
+      const match =
+        semantic.find((item) => item.detail === detail.detail) ??
+        excerpts.find(({ text }) => detail.matches(text));
+      return match ? [{ text: match.text, turn: match.turn, label: detail.label }] : [];
     });
     const missing = unknown.filter((detail) => !facts.some((fact) => fact.label === detail.label));
     return { id, facts, missing, covered: unknown.length > 0 && missing.length === 0 };
   });
 }
 
-export function isSituationalQuestion(question?: string) {
-  return question?.startsWith("Zadanie sytuacyjne") ?? false;
-}
+export { isSituationalQuestion };
 
 // Replacement basics ask about another skill; they do not imply that a practice
 // occurred. Scenarios are explicitly hypothetical and excluded from work evidence.
 const replacementDetails: Record<string, Detail[]> = {
   goal: [
     {
+      detail: "rolloutThreshold",
       label: "Warunek zatrzymania wdrożenia AI",
       ask: "Jak ustalano, które błędy AI wykluczają wdrożenie rozwiązania?",
       matches: (t) => has(t, /błęd|pomył/i, /wyklucz|zatrzym|rezygn|próg|niedopuszcz/i),
@@ -174,6 +195,7 @@ const replacementDetails: Record<string, Detail[]> = {
   ],
   own: [
     {
+      detail: "changeCheck",
       label: "Sprawdzenie własnej zmiany instrukcji",
       ask: "Jak sprawdzono wpływ Twojej zmiany instrukcji na odpowiedzi modelu AI?",
       matches: (t) => has(t, /instrukcj|prompt/i, /zmian|popraw/i, /porówn|sprawdz|test/i),
@@ -181,6 +203,7 @@ const replacementDetails: Record<string, Detail[]> = {
   ],
   ai: [
     {
+      detail: "dataLimits",
       label: "Ograniczanie danych poufnych dla AI",
       ask: "Jak ograniczaliście przekazywanie poufnych danych do modelu AI?",
       matches: (t) =>
@@ -189,6 +212,7 @@ const replacementDetails: Record<string, Detail[]> = {
   ],
   effect: [
     {
+      detail: "testSeparation",
       label: "Oddzielenie przykładów do poprawiania i oceny AI",
       ask: "Jak oddzielaliście przykłady używane do poprawiania AI od przykładów do końcowej oceny?",
       matches: (t) =>
@@ -202,6 +226,7 @@ const replacementDetails: Record<string, Detail[]> = {
   ],
   limits: [
     {
+      detail: "monitoring",
       label: "Wykrywanie pogorszenia działania AI",
       ask: "Jak wykrywaliście pogorszenie odpowiedzi AI po uruchomieniu rozwiązania?",
       matches: (t) =>
@@ -220,12 +245,16 @@ const situations: Record<string, string> = {
 };
 
 export function replacementBasic(interview: Interview, topic: string) {
-  const known = [interview.sources.cv, ...interview.turns.map((turn) => turn.reply ?? "")].join(
-    "\n",
-  );
+  const known = [
+    interview.sources.cv,
+    ...interview.turns.map((turn) => (turn.analysis ? "" : (turn.reply ?? ""))),
+  ].join("\n");
   const detail = replacementDetails[topic]?.find(
     (item) =>
       !split(known).some(item.matches) &&
+      !interview.turns.some((turn) =>
+        turn.analysis?.evidence.some(({ detail }) => detail === item.detail),
+      ) &&
       !interview.turns.some((turn) => turn.question === item.ask),
   );
   return (

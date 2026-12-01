@@ -1,6 +1,6 @@
 # DoRoboty.ai — AIPH3 prototype
 
-A frontend-only job marketplace for participants to extend and test. Built with React, TypeScript and Vite, using Base UI components. The required visual direction for new and changed screens is the accepted Poster People design system.
+A job marketplace for participants to extend and test. Built with React, TypeScript and Vite, using Base UI components. The required visual direction for new and changed screens is the accepted Poster People design system.
 
 ## Design system — start here for UI work
 
@@ -37,5 +37,9 @@ npm run preview
 ```
 
 The static output is dist/. Browser checks require an already provisioned Playwright Chromium; starting the app never installs it. See [participant guide](docs/PARTICIPANT_GUIDE.md), [architecture](docs/architecture.md), [current features](FEATURES.md) and [case protocol](docs/case/CASE_PROTOCOL.md).
+
+### Optional interview model on Vercel
+
+Deploy the Vite project with its root `api/` directory to include the Node.js Function. For a protected Preview environment, set `OPENAI_API_KEY` as a server-side Secret and `INTERVIEW_AI_ENABLED=1`, then deploy again. Test with synthetic data. Before enabling the variables on a public environment, protect the paid `POST /api/interview-analysis` route with a rate limit and check the OpenAI project's usage limits. OpenAI receives the synthetic CV, offer text and interview transcript to select a question about a relevant gap. `npm run dev` and static deployments use the local rules.
 
 To distribute a baseline participant package, run npm run package:participant -- /absolute/output/directory. This excludes Git history and instructor source material. Never distribute this repository’s history as a stage-safe packet.

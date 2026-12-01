@@ -1,5 +1,145 @@
 import { test, expect } from "@playwright/test";
 
+test("the model reads the CV and offer, adapts to a free reply and resumes the saved plan", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 880 });
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const instruction = "Ja dopisałam polecenie, by przy pustym polu zwrócić prośbę o uzupełnienie.";
+  const context = "Dostawał tylko urywki pasujące do rodzaju sprawy.";
+  const measurement =
+    "Porównałam medianę czasu obsługi przed wdrożeniem i po nim. Wynik spadł z 10 do 7 minut.";
+  const reply = [instruction, context, measurement].join(" ");
+  const reportNote = {
+    summary: "Kandydatka porównała medianę czasu obsługi przed wdrożeniem i po nim.",
+    quote: "Wynik spadł z 10 do 7 minut.",
+    limit: "Odpowiedź nie wyjaśnia, ile zmiany wynikało z wdrożenia asystenta.",
+  };
+  const firstQuestion =
+    "Jak przed wdrożeniem oceniliście przydatność asystenta do obsługi zgłoszeń?";
+  const secondQuestion =
+    "Jak w gotowej odpowiedzi sprawdzaliście, z którego dokumentu pochodził urywek?";
+  const status = page.locator('.interview-panel [role="status"]');
+  const hourglass = status.locator("svg");
+  let submissions = 0;
+  await page.route("**/api/interview-analysis", async (route) => {
+    if (route.request().method() === "GET") {
+      await route.fulfill({ json: { enabled: true } });
+      return;
+    }
+    const input = route.request().postDataJSON();
+    expect(input.sources).toMatchObject({
+      cv: expect.stringContaining("asystenta"),
+      title: "AI Product Manager",
+      description: expect.any(String),
+    });
+    submissions++;
+    if (submissions === 1) {
+      expect(input.turns).toEqual([]);
+      expect(input.current).toBeNull();
+      await expect(status).toHaveText("Przygotowujemy pierwsze pytanie.");
+      await expect(hourglass).toBeVisible();
+      await expect(hourglass).toHaveCSS("animation-name", "spin");
+      await route.fulfill({
+        json: {
+          evidence: [],
+          next: { topic: "goal", question: firstQuestion, situational: false },
+        },
+      });
+      return;
+    }
+    if (submissions > 2) {
+      expect(input.turns[0]).toEqual({ id: "goal", question: firstQuestion, reply });
+      await route.fulfill({ status: 502 });
+      return;
+    }
+    expect(input.current).toEqual({ id: "goal", question: firstQuestion, reply });
+    await expect(status).toHaveText("Zapisujemy odpowiedź i dobieramy następne pytanie.");
+    await expect(hourglass).toBeVisible();
+    await expect(hourglass).toHaveCSS("animation-name", "none");
+    await route.fulfill({
+      json: {
+        evidence: [
+          { detail: "missingInput", quote: instruction },
+          { detail: "ownChange", quote: instruction },
+          { detail: "contextSelection", quote: context },
+        ],
+        next: { topic: "ai", question: secondQuestion, situational: false },
+        reportNote,
+      },
+    });
+  });
+  await page.goto("/#/auth/sign-in");
+  await page.getByRole("button", { name: "Wejdź jako Anna Kowalska" }).click();
+  await expect(page).toHaveURL(/#\/app$/);
+  await page.goto("/#/aplikuj/ai-product-manager");
+  await page
+    .getByLabel("Dlaczego pasujesz do tej roli?")
+    .fill("Opisałam praktyczny projekt wykorzystujący AI.");
+  await expect(page.getByText("OpenAI otrzyma treść", { exact: false })).toBeVisible();
+  await page.getByRole("button", { name: "Zweryfikuj się" }).press("Enter");
+  await expect(page.getByRole("heading", { name: firstQuestion })).toBeFocused();
+  await expect(hourglass).toHaveCount(0);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.getByLabel("Twoja odpowiedź").fill(reply);
+  await page.getByRole("button", { name: "Zatwierdź odpowiedź" }).press("Enter");
+  const next = page.getByRole("heading", { name: secondQuestion });
+  await expect(next).toBeFocused();
+  await expect(hourglass).toHaveCount(0);
+  await expect(page.getByText(context, { exact: false })).toHaveCount(0);
+  await page.reload();
+  await page.getByRole("button", { name: "Wznów rozmowę" }).press("Enter");
+  await expect(next).toBeFocused();
+  expect(submissions).toBe(2);
+  await expect(page.getByText(context, { exact: false })).toHaveCount(0);
+  const nextReply =
+    "Sprawdzaliśmy odpowiedzi modelu, porównując cytat i identyfikator dokumentu źródłowego.";
+  await page.getByLabel("Twoja odpowiedź").fill(nextReply);
+  await page.getByRole("button", { name: "Zatwierdź odpowiedź" }).press("Enter");
+  await expect(page.getByText(/Rozmowa korzysta z lokalnych reguł/)).toBeVisible();
+  await expect(hourglass).toHaveCount(0);
+  for (let index = 3; index <= 5; index++) {
+    await expect(page.getByText("Pytanie podstawowe " + index + " z 5")).toBeVisible();
+    await page.getByRole("button", { name: "Pomiń pytanie" }).press("Enter");
+  }
+  await page.getByText("Przeczytaj zapis rozmowy").click();
+  await expect(page.getByText(reply, { exact: false })).toBeVisible();
+  await expect(page.getByText(nextReply, { exact: false })).toBeVisible();
+  expect(submissions).toBe(6);
+  await page
+    .getByRole("checkbox", { name: "Dołącz raport z rozmowy do aplikacji", exact: true })
+    .check();
+  await page.getByRole("checkbox", { name: /Zatwierdzam treść/ }).check();
+  await page.getByRole("button", { name: "Wyślij aplikację", exact: true }).click();
+  await page.getByRole("link", { name: "AI Product Manager", exact: true }).click();
+  const applicationId = page.url().split("/").pop();
+  await page.goto("/#/auth/sign-in");
+  await page.getByRole("button", { name: "Wejdź jako Karolina Wiśniewska" }).click();
+  await expect(page).toHaveURL(/#\/app\/oferty$/);
+  await page.goto("/#/app/kandydaci/" + applicationId);
+  await page.getByRole("tab", { name: "Raport z rozmowy" }).click();
+  const recruiterReport = page.getByRole("tabpanel", { name: "Raport z rozmowy" });
+  const note = recruiterReport.getByText(reportNote.summary, { exact: false });
+  await expect(note).toBeVisible();
+  await expect(note).toContainText(reportNote.limit);
+  await expect(
+    recruiterReport.getByText(/Chwilowy problem techniczny.*Analiza AI tej odpowiedzi/),
+  ).toBeVisible();
+  await expect(
+    recruiterReport.getByText(/Ta odpowiedź nie daje wystarczających podstaw/),
+  ).toHaveCount(0);
+  await recruiterReport
+    .getByText("Źródła i szczegóły interpretacji", { exact: true })
+    .first()
+    .click();
+  await expect(
+    recruiterReport.locator("details").first().getByText(reportNote.quote, { exact: false }),
+  ).toBeVisible();
+  await page.reload();
+  await page.getByRole("tab", { name: "Raport z rozmowy" }).click();
+  await expect(note).toBeVisible();
+});
+
 for (const width of [1280, 390, 320]) {
   test(`candidate interview and recruiter report at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 880 });
@@ -97,7 +237,7 @@ for (const width of [1280, 390]) {
         name: "Jak sprawdzaliście, z którego materiału źródłowego pochodzi informacja w odpowiedzi modelu AI?",
       }),
     ).toBeFocused();
-    await expect(page.getByText("Twoja wcześniejsza odpowiedź · pytanie 1")).toBeVisible();
+    await expect(page.getByText("Twoja wcześniejsza odpowiedź", { exact: false })).toHaveCount(0);
     await page.screenshot({ path: `artifacts/adaptive-question-${width}.png`, fullPage: true });
     await page.reload();
     await page.getByRole("button", { name: "Wznów rozmowę" }).click();
@@ -155,22 +295,14 @@ for (const width of [1280, 390]) {
     await page.goto("/#/app/kandydaci/" + id);
     await page.getByRole("tab", { name: "Raport z rozmowy" }).click();
     await expect(
-      page.getByText(
-        /Odpowiedź pokazuje, że osoba potrafi opisać instrukcję dla AI przy brakujących danych/,
-      ),
-    ).toBeVisible();
-    await expect(
-      page.getByText("Nie oznacza to, że model przestrzegał tej instrukcji", { exact: false }),
-    ).toBeVisible();
+      page.getByText(/Chwilowy problem techniczny.*Analiza AI tej odpowiedzi/),
+    ).toHaveCount(3);
     await expect(page.getByText("Znaczenie w pracy", { exact: true })).toHaveCount(0);
-    const evidence = page.getByText("Źródła i szczegóły interpretacji", { exact: true }).first();
-    await evidence.press("Enter");
     await expect(
       page.getByText("Według odpowiedzi model miał poprosić o uzupełnienie brakujących danych.", {
         exact: true,
       }),
-    ).toBeVisible();
-    await evidence.press("Enter");
+    ).toHaveCount(0);
     await page.getByText("Deklarowany własny wkład · rozpoznano opis", { exact: true }).click();
     await expect(
       page.getByText("Własna zmiana instrukcji lub konfiguracji modelu · odpowiedź 1", {

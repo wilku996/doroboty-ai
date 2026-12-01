@@ -30,12 +30,14 @@ if (fs.existsSync(target) && fs.readdirSync(target).length)
 verifyPacket(root);
 const entries = [
   "src",
+  "api",
   "public",
   "tests",
   "package.json",
   "package-lock.json",
   "index.html",
   "vite.config.ts",
+  "vercel.json",
   "tsconfig.json",
   "vitest.config.ts",
   "playwright.config.ts",

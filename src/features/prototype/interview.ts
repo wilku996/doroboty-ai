@@ -3,15 +3,20 @@ import marketplace from "./data/marketplace.json" with { type: "json" };
 import { topicCoverage } from "./interview-coverage";
 import { explainReply } from "./interview-explanations";
 import { isSituationalQuestion, replacementBasic } from "./interview-ai-skills";
+import {
+  analysisSchema,
+  interviewSourcesSchema,
+  isGroundedAnalysis,
+  isGroundedReportNote,
+  questionPlanSchema,
+  replySchema,
+  savedReportNoteSchema,
+  type QuestionPlan,
+} from "./interview-analysis";
 
-const source = z.string().max(12000);
-const sourcesSchema = z.object({
-  cv: source,
-  title: z.string().min(1).max(200),
-  summary: source,
-  description: source,
-});
-export type Sources = z.infer<typeof sourcesSchema>;
+export { replySchema };
+
+export type Sources = z.infer<typeof interviewSourcesSchema>;
 export function interviewSources(cv: string, job: Omit<Sources, "cv">): Sources {
   return { cv, title: job.title, summary: job.summary, description: job.description };
 }
@@ -177,20 +182,23 @@ function roleCriterion(s: Sources) {
   );
   return prepared && roleCriteria.find((c) => s.description.toLowerCase().includes(c.cue));
 }
-export const replySchema = z.string().trim().min(1).max(2000);
 const interviewData = z.object({
   version: z.literal(1),
   adaptiveFrom: z.number().int().min(0).max(8).optional(),
   detailFrom: z.number().int().min(0).max(8).optional(),
   aiFrom: z.number().int().min(0).max(8).optional(),
   fiveFrom: z.number().int().min(0).max(8).optional(),
-  sources: sourcesSchema,
+  sources: interviewSourcesSchema,
+  openingPlan: questionPlanSchema.optional(),
   turns: z
     .array(
       z.object({
         id: z.string().max(20),
         reply: replySchema.nullable(),
         question: z.string().min(1).max(2000).optional(),
+        analysis: analysisSchema.optional(),
+        reportNote: savedReportNoteSchema.optional(),
+        nextPlan: questionPlanSchema.nullable().optional(),
       }),
     )
     .max(8),
@@ -260,11 +268,49 @@ function legacyNextQuestion({ sources, turns }: Interview): Question | undefined
       !replies.some((r) => q.resolved.test(r)),
   );
 }
+export function canUseQuestionPlan(
+  { turns, sources }: Pick<Interview, "turns" | "sources">,
+  plan: QuestionPlan | null,
+) {
+  const afterBasics = turns.filter((turn) => isBasicQuestion(turn.id)).length >= 5;
+  if (plan === null) return afterBasics;
+  const id = afterBasics ? "detail_" + plan.topic : plan.topic;
+  const normalized = (text: string) =>
+    text
+      .toLowerCase()
+      .replace(/^zadanie sytuacyjne:\s*/i, "")
+      .replace(/[^\p{L}\p{N}]+/gu, " ")
+      .trim();
+  const requested = normalized(plan.question);
+  return (
+    turns.length < 8 &&
+    plan.question.endsWith("?") &&
+    !!requested &&
+    (!afterBasics || (!plan.situational && turns.length - 5 < 3)) &&
+    !normalized(sources.cv).includes(requested) &&
+    !turns.some((turn) => turn.id === id || normalized(turn.question ?? "") === requested)
+  );
+}
+
 export function nextQuestion(interview: Interview): Question | undefined {
   const { sources, turns, adaptiveFrom } = interview;
   if (adaptiveFrom === undefined || turns.length < adaptiveFrom)
     return legacyNextQuestion(interview);
   if (turns.length >= 8) return undefined;
+  const plan = turns.length ? turns.at(-1)?.nextPlan : interview.openingPlan;
+  if (plan !== undefined && canUseQuestionPlan(interview, plan)) {
+    if (plan === null) return undefined;
+    const topic = topics.find((item) => item.id === plan.topic)!;
+    return {
+      ...topic,
+      id:
+        turns.filter((turn) => isBasicQuestion(turn.id)).length >= 5
+          ? "detail_" + topic.id
+          : topic.id,
+      plannedPrompt: plan.situational ? "Zadanie sytuacyjne: " + plan.question : plan.question,
+      context: topicCoverage(interview).find((area) => area.id === topic.id)?.facts[0],
+    };
+  }
   const coverage = topicCoverage(interview);
   const practicalAI = interview.aiFrom !== undefined && turns.length >= interview.aiFrom;
   const fiveBasics = interview.fiveFrom !== undefined && turns.length >= interview.fiveFrom;
@@ -359,9 +405,28 @@ export const interviewSchema = interviewData.refine(
       (i.detailFrom !== undefined && i.aiFrom >= i.detailFrom && i.aiFrom <= i.turns.length)) &&
     (i.fiveFrom === undefined ||
       (i.aiFrom !== undefined && i.fiveFrom >= i.aiFrom && i.fiveFrom <= i.turns.length)) &&
-    i.turns.every(
-      (t, index) => nextQuestion({ ...i, turns: i.turns.slice(0, index) })?.id === t.id,
-    ),
+    (!i.openingPlan ||
+      (i.fiveFrom === 0 && canUseQuestionPlan({ ...i, turns: [] }, i.openingPlan))) &&
+    i.turns.every((t, index) => {
+      const question = nextQuestion({ ...i, turns: i.turns.slice(0, index) });
+      return (
+        question?.id === t.id &&
+        (!t.reportNote ||
+          t.reportNote === "unavailable" ||
+          isGroundedReportNote(t.reportNote, t.reply)) &&
+        (t.nextPlan === undefined ||
+          (i.fiveFrom !== undefined &&
+            index >= i.fiveFrom &&
+            t.question === prompt(i.sources, question) &&
+            canUseQuestionPlan({ ...i, turns: i.turns.slice(0, index + 1) }, t.nextPlan))) &&
+        (!t.analysis ||
+          (i.aiFrom !== undefined &&
+            index >= i.aiFrom &&
+            t.question === prompt(i.sources, question) &&
+            !isSituationalQuestion(t.question) &&
+            isGroundedAnalysis(t.analysis, t.reply)))
+      );
+    }),
   "Invalid interview sequence",
 );
 export const completedInterviewSchema = interviewSchema.refine(
@@ -402,8 +467,9 @@ export function reportItems(i: Interview) {
               ? "Pozwala sprawdzić, na jakiej podstawie wybrano problem do rozwiązania. Rekruter może zestawić tę decyzję z zadaniem opisanym w ofercie."
               : meaning,
       reply: t.reply,
+      reportNote: t.reportNote === "unavailable" ? undefined : t.reportNote,
+      reportNoteUnavailable: t.reportNote === "unavailable",
       situational: isSituationalQuestion(t.question),
-      explanations: isSituationalQuestion(t.question) ? [] : explainReply(t.reply, i.sources),
     };
   });
 }
@@ -412,7 +478,7 @@ export function reportCoverage(interview: Interview) {
   return topicCoverage(interview).map((original) => {
     const recognized = interview.turns.flatMap((turn, index) =>
       explainReply(
-        isSituationalQuestion(turn.question) ? null : turn.reply,
+        turn.analysis || isSituationalQuestion(turn.question) ? null : turn.reply,
         interview.sources,
       ).flatMap((explanation) =>
         (explanation.evidenceLabels ?? [])

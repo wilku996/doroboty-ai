@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { initialState, transition } from "./model";
 import {
+  canUseQuestionPlan,
   interviewSchema,
   completedInterviewSchema,
   isBasicQuestion,
@@ -47,6 +48,25 @@ const correction =
   "Po wykryciu błędu zmieniliśmy prompt, dodając zakaz dopisywania dat bez źródła.";
 
 describe("practical AI interview", () => {
+  it("rejects a repeated model prompt and requires five basics before ending", () => {
+    const opening = {
+      topic: "limits",
+      question: "Jak wykryto pierwszy błąd asystenta?",
+      situational: false,
+    } as const;
+    const i: Interview = { ...start(), openingPlan: opening };
+    expect(prompt(sources, nextQuestion(i)!)).toBe(opening.question);
+    const first = reply(i, null);
+    expect(canUseQuestionPlan(first, null)).toBe(false);
+    expect(canUseQuestionPlan(first, { ...opening, topic: "goal" })).toBe(false);
+    let five = first;
+    while (five.turns.length < 5) five = reply(five, null);
+    expect(canUseQuestionPlan(five, null)).toBe(true);
+    const turns = five.turns.map((turn, index) =>
+      index === 4 ? { ...turn, nextPlan: null } : turn,
+    );
+    expect(completedInterviewSchema.parse({ ...five, turns }).turns).toEqual(turns);
+  });
   it("asks five AI-specific questions and rejects CV headlines as evidence", () => {
     let i = start();
     const headline =

@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { initialState, transition } from "./model";
 import { nextQuestion } from "./interview";
-import { proposeTest, testResult } from "./optional-test";
+import { testResult } from "./optional-test";
 import { parseState, serializeState } from "./storage";
+import { testProposalFixture } from "../../../tests/fixtures/ai-test-proposal";
 
 function submitted() {
   let state = transition(initialState(), { type: "select_person", id: "candidate-anna" });
@@ -11,7 +12,7 @@ function submitted() {
   state = transition(state, { type: "interview_start", jobId, answer });
   const replies = [
     "Sprawdziłam powtarzalne zadania.",
-    "Wysłał sprawę do oceny człowieka.",
+    "Wysłał sprawę do człowieka.",
     "Model analizował treść.",
     "Dublowaliśmy zgłoszenia, opisywaliśmy przeczące sobie rzeczy.",
     "Źle zinterpretował dane, które przeczyły sobie.",
@@ -38,43 +39,55 @@ function submitted() {
   });
   return transition(state, { type: "select_person", id: "employer-brightlabs" });
 }
-function invitation(state = submitted()) {
+function proposalAction(state: ReturnType<typeof submitted>) {
+  return {
+    type: "test_propose" as const,
+    applicationId: state.applications.at(-1)!.id,
+    value: testProposalFixture,
+  };
+}
+function withProposal(state = submitted()) {
+  return transition(state, proposalAction(state));
+}
+function invitation(state = withProposal()) {
   const app = state.applications.at(-1)!;
   return {
     type: "test_invite" as const,
     applicationId: app.id,
     value: {
-      questions: proposeTest(app.report!),
+      questions: structuredClone(app.testProposal!.questions),
     },
   };
 }
 
 describe("optional closed AI test", () => {
-  it("proposes only grounded gaps and never fills a five-question quota", () => {
-    const report = submitted().applications.at(-1)!.report!;
-    const questions = proposeTest(report);
-    expect(questions.map((q) => q.id)).toEqual(["missing-data", "evaluation", "conflict"]);
-    for (const q of questions)
-      expect(report.turns.some((turn) => turn.reply?.includes(q.sourceQuote))).toBe(true);
-    expect(
-      proposeTest({ ...report, turns: report.turns.map((turn) => ({ ...turn, reply: null })) }),
-    ).toEqual([]);
-    expect(
-      proposeTest({
-        ...report,
-        sources: {
-          ...report.sources,
-          description: "Projektowanie ilustracji",
-          summary: "Ilustracje",
+  it("saves grounded model proposals, including a decision to suggest no test", () => {
+    const state = submitted();
+    const action = proposalAction(state);
+    const proposed = transition(state, action);
+    expect(parseState(serializeState(proposed)).applications.at(-1)?.testProposal).toEqual(
+      action.value,
+    );
+    expect(() => transition(proposed, action)).toThrow();
+    expect(() =>
+      transition(state, {
+        ...action,
+        value: {
+          questions: [{ ...action.value.questions[0], sourceQuote: "Cytat spoza rozmowy." }],
         },
       }),
-    ).toEqual([]);
+    ).toThrow();
+    const empty = transition(state, { ...action, value: { questions: [] } });
+    expect(empty.applications.at(-1)?.testProposal).toEqual({ questions: [] });
+    for (const id of ["candidate-anna", "employer-northstar"])
+      expect(() => transition(transition(state, { type: "select_person", id }), action)).toThrow();
   });
   it("allows a direct recruiter invitation but still validates questions and ownership", () => {
-    const state = submitted();
+    const state = withProposal();
     const action = invitation(state);
     expect(state.applications.at(-1)!.optionalTest).toBeUndefined();
     expect(() => transition(state, { ...action, value: { questions: [] } })).toThrow();
+    expect(() => transition(submitted(), action)).toThrow();
     const invited = transition(state, action);
     expect(invited.applications.at(-1)!.optionalTest?.status).toBe("invited");
     expect(invited.applications.at(-1)!.optionalTest?.review).toBeUndefined();
@@ -93,7 +106,7 @@ describe("optional closed AI test", () => {
     expect(skipped.applications.at(-1)!.optionalTest?.status).toBe("skipped");
   });
   it("keeps the report immutable and allows a recruiter-edited test after stage completion", () => {
-    let state = submitted();
+    let state = withProposal();
     const action = invitation(state);
     const report = structuredClone(state.applications.at(-1)!.report);
     state = transition(state, {
@@ -125,7 +138,7 @@ describe("optional closed AI test", () => {
     expect(reopened.applications.at(-1)!.report).toEqual(report);
   });
   it("persists answers, excludes unanswered and invalid questions, and supports n=0", () => {
-    let state = submitted();
+    let state = withProposal();
     const action = invitation(state);
     state = transition(state, action);
     state = transition(state, { type: "select_person", id: "candidate-anna" });
@@ -165,7 +178,7 @@ describe("optional closed AI test", () => {
     });
   });
   it("keeps refusal distinct from a zero score and rejects edits after submission", () => {
-    let state = submitted();
+    let state = withProposal();
     const action = invitation(state);
     state = transition(transition(state, action), { type: "select_person", id: "candidate-anna" });
     expect(() =>

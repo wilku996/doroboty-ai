@@ -1,0 +1,60 @@
+import type { TestProposal } from "../../src/features/prototype/optional-test";
+
+export const testProposalFixture: TestProposal = {
+  questions: [
+    {
+      id: "ai-test-1",
+      question: "Zgłoszenie nie zawiera numeru faktury. Jak powinien odpowiedzieć asystent?",
+      options: [
+        "Oszacuj numer.",
+        "Wskaż brak numeru i poproś o jego uzupełnienie.",
+        "Użyj numeru z poprzedniej sprawy.",
+        "Pomiń brakującą informację.",
+      ],
+      correct: "B",
+      explanation: "Prośba pozwala uzupełnić dane.",
+      checks: "Postępowanie przy niepełnych danych.",
+      reason: "Opisano przekazanie sprawy do człowieka.",
+      limit: "Pytanie sprawdza wybór działania w przykładzie.",
+      sourceQuote: "Wysłał sprawę do człowieka.",
+      valid: true,
+      invalidReason: "",
+    },
+    {
+      id: "ai-test-2",
+      question: "Jak sprawdzić, czy poprawka objęła inne zgłoszenia?",
+      options: [
+        "Porównaj wynik na odłożonych przykładach.",
+        "Powtórz ostatni przykład.",
+        "Sprawdź długość odpowiedzi.",
+        "Policz liczbę dokumentów.",
+      ],
+      correct: "A",
+      explanation: "Nowe przypadki sprawdzają szerszy efekt zmiany.",
+      checks: "Dobór przykładów do oceny.",
+      reason: "Rozmowa wspomina powtórzenia w danych.",
+      limit: "Pytanie dotyczy doboru metody w przykładzie.",
+      sourceQuote: "Dublowaliśmy zgłoszenia, opisywaliśmy przeczące sobie rzeczy.",
+      valid: true,
+      invalidReason: "",
+    },
+    {
+      id: "ai-test-3",
+      question: "Dwa aktualne dokumenty podają różne terminy. Jak przekazać wynik?",
+      options: [
+        "Podaj wcześniejszy termin.",
+        "Podaj termin z krótszego dokumentu.",
+        "Przedstaw średnią.",
+        "Pokaż rozbieżność i poproś o rozstrzygnięcie.",
+      ],
+      correct: "D",
+      explanation: "Zgłoszenie rozbieżności pozwala zweryfikować termin.",
+      checks: "Reakcja na sprzeczne źródła.",
+      reason: "Rozmówca opisał błąd przy sprzecznych danych.",
+      limit: "Odpowiedź dotyczy przykładowego scenariusza.",
+      sourceQuote: "Źle zinterpretował dane, które przeczyły sobie.",
+      valid: true,
+      invalidReason: "",
+    },
+  ],
+};

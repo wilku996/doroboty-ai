@@ -21,7 +21,7 @@ A participant can start with Node.js 24 and npm, extend the prototype and test a
 
 ## Boundaries
 
-A shareable static build contains no secrets and provides no confidentiality between roles. Hosting is optional and provider-independent.
+A shareable static build contains no secrets and provides no confidentiality between roles. Hosting is optional and provider-independent. An optional Vercel Function uses OpenAI to plan the interview from the synthetic CV, offer and replies. Static hosting and local development use the local interview rules.
 
 ## Learning
 

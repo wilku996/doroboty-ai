@@ -6,9 +6,12 @@ import {
   optionalTestSchema,
   testInvitationSchema,
   testAnswersSchema,
-  proposeTest,
+  isGroundedTestProposal,
+  testProposalSchema,
+  type TestProposal,
 } from "./optional-test";
 import {
+  canUseQuestionPlan,
   completedInterviewSchema,
   interviewSchema,
   interviewSources,
@@ -18,7 +21,20 @@ import {
   replySchema,
   reviewSchema,
   sameSources,
+  type Interview,
+  type Sources,
 } from "./interview";
+import {
+  analysisSchema,
+  isGroundedAnalysis,
+  isGroundedReportNote,
+  questionPlanSchema,
+  savedReportNoteSchema,
+  type InterviewAnalysis,
+  type QuestionPlan,
+  type SavedReportNote,
+} from "./interview-analysis";
+import { isSituationalQuestion } from "./interview-ai-skills";
 
 const id = z
   .string()
@@ -123,6 +139,7 @@ export const nextStages: Record<Stage, Stage[]> = {
 };
 const applicationSchema = z.object({
   optionalTest: optionalTestSchema.optional(),
+  testProposal: testProposalSchema.optional(),
   report: completedInterviewSchema.optional(),
   review: reviewSchema.optional(),
   id,
@@ -184,7 +201,7 @@ export const stateSchema = z
     const keys = new Set<string>();
     for (const a of s.applications) {
       if (
-        ((a.review || a.optionalTest) && !a.report) ||
+        ((a.review || a.optionalTest || a.testProposal) && !a.report) ||
         (a.report && (a.report.sources.cv !== a.cv || a.report.sources.title !== a.jobTitle))
       )
         problem("Invalid report sources");
@@ -194,6 +211,8 @@ export const stateSchema = z
         )
       )
         problem("Invalid test evidence");
+      if (a.testProposal && a.report && !isGroundedTestProposal(a.testProposal, a.report.turns))
+        problem("Invalid test proposal evidence");
       const key = `${a.candidateId}:${a.jobId}`;
       if (
         !candidates.has(a.candidateId) ||
@@ -234,16 +253,26 @@ export type Action =
   | { type: "profile"; value: z.infer<typeof profileSchema> }
   | { type: "toggle_saved"; jobId: string }
   | { type: "draft"; jobId: string; notes: string; generated: string; answer: string }
-  | { type: "interview_start"; jobId: string; answer: string }
+  | {
+      type: "interview_start";
+      jobId: string;
+      answer: string;
+      opening?: { plan: QuestionPlan; sources: Sources };
+    }
   | {
       type: "interview_reply";
       jobId: string;
       answer: string;
       position: number;
       questionId: string;
+      displayedPrompt?: string;
       reply: string | null;
+      analysis?: InterviewAnalysis;
+      reportNote?: SavedReportNote;
+      nextPlan?: QuestionPlan | null;
     }
   | { type: "report_review"; applicationId: string; review: z.infer<typeof reviewSchema> }
+  | { type: "test_propose"; applicationId: string; value: TestProposal }
   | { type: "test_invite"; applicationId: string; value: z.infer<typeof testInvitationSchema> }
   | { type: "test_skip"; applicationId: string }
   | { type: "test_decline"; applicationId: string }
@@ -359,7 +388,7 @@ export function transition(
         return fail("Ta aplikacja nie jest dostępna do edycji.");
       const sources = interviewSources(p.cv, job);
       if (action.type === "interview_start") {
-        if (!draft.interview || !sameSources(draft.interview.sources, sources))
+        if (!draft.interview || !sameSources(draft.interview.sources, sources)) {
           draft.interview = {
             version: 1,
             adaptiveFrom: 0,
@@ -369,7 +398,11 @@ export function transition(
             sources,
             turns: [],
           };
-        else if (draft.interview.adaptiveFrom === undefined)
+          if (action.opening && sameSources(action.opening.sources, sources)) {
+            const plan = questionPlanSchema.parse(action.opening.plan);
+            if (canUseQuestionPlan(draft.interview, plan)) draft.interview.openingPlan = plan;
+          }
+        } else if (draft.interview.adaptiveFrom === undefined)
           draft.interview.adaptiveFrom = draft.interview.turns.length;
         if (draft.interview.detailFrom === undefined)
           draft.interview.detailFrom = draft.interview.turns.length;
@@ -379,18 +412,45 @@ export function transition(
           draft.interview.fiveFrom = draft.interview.turns.length;
       } else {
         const i = draft.interview;
+        const question = i && nextQuestion(i);
         if (
           !i ||
           !sameSources(sources, i.sources) ||
           action.position !== i.turns.length ||
-          nextQuestion(i)?.id !== action.questionId
+          question?.id !== action.questionId
         )
           return fail("Sprawdź aktualne pytanie i źródła rozmowy.");
-        i.turns.push({
-          question: prompt(i.sources, nextQuestion(i)!),
+        const displayedPrompt = prompt(i.sources, question);
+        if (action.displayedPrompt !== undefined && action.displayedPrompt !== displayedPrompt)
+          return fail("Sprawdź aktualne pytanie i źródła rozmowy.");
+        const reply = action.reply === null ? null : replySchema.parse(action.reply);
+        const analysis = action.analysis && analysisSchema.parse(action.analysis);
+        const note = savedReportNoteSchema.safeParse(action.reportNote);
+        if (
+          analysis &&
+          (i.aiFrom === undefined ||
+            isSituationalQuestion(displayedPrompt) ||
+            !isGroundedAnalysis(analysis, reply))
+        )
+          return fail("Sprawdź analizę odpowiedzi.");
+        const turn: Interview["turns"][number] = {
+          question: displayedPrompt,
           id: action.questionId,
-          reply: action.reply === null ? null : replySchema.parse(action.reply),
-        });
+          reply,
+          ...(analysis && { analysis }),
+          ...(reply &&
+          note.success &&
+          (note.data === null ||
+            note.data === "unavailable" ||
+            isGroundedReportNote(note.data, reply))
+            ? { reportNote: note.data }
+            : {}),
+        };
+        i.turns.push(turn);
+        if (action.nextPlan !== undefined && i.fiveFrom !== undefined) {
+          const plan = questionPlanSchema.nullable().parse(action.nextPlan);
+          if (canUseQuestionPlan(i, plan)) turn.nextPlan = plan;
+        }
       }
     }
     s.drafts = s.drafts.filter((x) => !(x.candidateId === p.id && x.jobId === action.jobId));
@@ -434,6 +494,7 @@ export function transition(
     );
     s.drafts = s.drafts.filter((x) => !(x.candidateId === p.id && x.jobId === job.id));
   } else if (
+    action.type === "test_propose" ||
     action.type === "test_invite" ||
     action.type === "test_skip" ||
     action.type === "test_invalidate"
@@ -453,9 +514,15 @@ export function transition(
         return fail("Decyzja o zaproszeniu została już zapisana.");
       if (action.type === "test_skip")
         a.optionalTest = { status: "skipped", questions: [], answers: [], at: now };
-      else {
+      else if (action.type === "test_propose") {
+        if (a.testProposal) return fail("Propozycja testu została już zapisana.");
+        const proposal = testProposalSchema.parse(action.value);
+        if (!isGroundedTestProposal(proposal, a.report.turns))
+          return fail("Pytania muszą wynikać z odpowiedzi zapisanych w raporcie.");
+        a.testProposal = proposal;
+      } else {
         const value = testInvitationSchema.parse(action.value);
-        const proposals = proposeTest(a.report);
+        const proposals = a.testProposal?.questions ?? [];
         if (
           value.questions.some(
             (q) =>

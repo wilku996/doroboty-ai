@@ -1,14 +1,21 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import type { Application } from "./model";
+import { reportItems } from "./interview";
+import {
+  interviewAnalysisPath,
+  interviewTestExpectedMs,
+  interviewTestTimeoutMs,
+} from "./interview-analysis";
+import { InterviewWaitIndicator } from "./interview-wait-indicator";
 import {
   letters,
-  proposeTest,
   testResult,
   testInvitationSchema,
+  testProposalSchema,
   type OptionalTest,
   type TestQuestion,
 } from "./optional-test";
@@ -54,31 +61,72 @@ function Result({ test }: { test: OptionalTest }) {
 
 export function OptionalTestPanel({ application }: { application: Application }) {
   const { run } = usePrototype();
-  const proposals = application.report ? proposeTest(application.report) : [];
-  const [questions, setQuestions] = useState(proposals);
-  const [included, setIncluded] = useState(proposals.map((q) => q.id));
+  const proposals = application.testProposal?.questions;
+  const [questions, setQuestions] = useState(proposals ?? []);
+  const [included, setIncluded] = useState((proposals ?? []).map((q) => q.id));
+  const [generating, setGenerating] = useState(false);
+  const [longWait, setLongWait] = useState(false);
+  const [proposalError, setProposalError] = useState(false);
+  const request = useRef<AbortController | null>(null);
   const [invalidReason, setInvalidReason] = useState("");
   const [notice, setNotice] = useState("");
   const test = application.optionalTest;
   const invited = test && test.status !== "skipped";
+  useEffect(() => () => request.current?.abort(), []);
+  useEffect(() => {
+    if (!generating) return;
+    const timer = window.setTimeout(() => setLongWait(true), interviewTestExpectedMs);
+    return () => window.clearTimeout(timer);
+  }, [generating]);
+
+  async function generateProposal() {
+    const report = application.report;
+    if (!report || request.current || proposals || invited) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setGenerating(true);
+    setLongWait(false);
+    setProposalError(false);
+    try {
+      const { title, summary, description } = report.sources;
+      const response = await fetch(interviewAnalysisPath, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: AbortSignal.any([
+          controller.signal,
+          AbortSignal.timeout(interviewTestTimeoutMs + 3000),
+        ]),
+        body: JSON.stringify({
+          purpose: "test",
+          sources: { title, summary, description },
+          turns: reportItems(report).map((item, index) => ({
+            id: report.turns[index].id,
+            question: item.question,
+            reply: item.reply,
+          })),
+        }),
+      });
+      if (!response.ok) throw new Error("Test proposal unavailable");
+      const value = testProposalSchema.parse(await response.json());
+      if (controller.signal.aborted) return;
+      const saved = await run({ type: "test_propose", applicationId: application.id, value });
+      if (controller.signal.aborted) return;
+      if (!saved) throw new Error("Test proposal could not be saved");
+      setQuestions(value.questions);
+      setIncluded(value.questions.map(({ id }) => id));
+    } catch {
+      if (!controller.signal.aborted) setProposalError(true);
+    } finally {
+      request.current = null;
+      if (!controller.signal.aborted) setGenerating(false);
+    }
+  }
   function edit(id: string, changes: Partial<TestQuestion>) {
     setQuestions((items) => items.map((q) => (q.id === id ? { ...q, ...changes } : q)));
   }
   return (
     <section className="interview-review" aria-label="Dodatkowy test A–D">
       <h4>Dodatkowy test A–D</h4>
-      <p>
-        <strong>Rekomendacja asystenta · lokalna symulacja</strong>
-      </p>
-      <p>
-        {proposals.length
-          ? `Warto rozważyć krótki test. Liczba proponowanych pytań: ${proposals.length}. Dotyczą sprawdzalnych kwestii, których rozmowa nie wyjaśniła. Poniżej zobaczysz pytania przed podjęciem decyzji.`
-          : "Nie proponuję dodatkowego testu. Nie rozpoznano niewiadomej, którą dostępne pytania A–D mogłyby rzetelnie wyjaśnić. Brak opisu własnego wkładu wymaga rozmowy lub materiału z pracy, a nie testu wyboru."}
-      </p>
-      <p>
-        Propozycja obejmuje 1–5 pytań, gdy są podstawy. Decyzję podejmuje rekruter. Brak decyzji nie
-        uruchamia testu.
-      </p>
       {invited ? (
         <>
           <p role="status">
@@ -140,6 +188,24 @@ export function OptionalTestPanel({ application }: { application: Application })
         </>
       ) : (
         <>
+          <p>
+            {proposals
+              ? proposals.length
+                ? `Pytania przygotowane przez AI (${proposals.length}). Sprawdź treść i klucz przed wysłaniem zaproszenia.`
+                : "AI nie znalazło luki, którą warto sprawdzić w dodatkowym teście A–D."
+              : "AI może przygotować do pięciu pytań na podstawie rozmowy i oferty. Decyzję o zaproszeniu podejmujesz po przejrzeniu propozycji."}
+          </p>
+          <p role="status" hidden={!generating && !proposalError}>
+            {generating ? (
+              <InterviewWaitIndicator>
+                {longWait
+                  ? "To trwa więcej niż zazwyczaj. Model przetwarza odpowiedzi. Dziękujemy za cierpliwość."
+                  : "AI przygotowuje propozycję pytań do testu. Przewidywany czas oczekiwania to około minuty."}
+              </InterviewWaitIndicator>
+            ) : proposalError ? (
+              "Chwilowy problem techniczny. Spróbuj ponownie przygotować propozycję testu."
+            ) : null}
+          </p>
           {test?.status === "skipped" && (
             <p role="status">Zapisano decyzję: dalej bez testu. Możesz wrócić do propozycji.</p>
           )}
@@ -231,6 +297,11 @@ export function OptionalTestPanel({ application }: { application: Application })
             </section>
           ))}
           <div className="record-actions">
+            {!proposals && (
+              <Button disabled={generating} onClick={generateProposal}>
+                {proposalError ? "Spróbuj ponownie" : "Przygotuj propozycję testu z AI"}
+              </Button>
+            )}
             {!!questions.length && (
               <Button
                 disabled={
@@ -256,6 +327,7 @@ export function OptionalTestPanel({ application }: { application: Application })
             )}
             <Button
               variant="outline"
+              disabled={generating}
               onClick={async () => {
                 if (await run({ type: "test_skip", applicationId: application.id }))
                   setNotice("Zapisano decyzję: dalej bez testu.");
