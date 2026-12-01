@@ -74,10 +74,10 @@ for (const width of [1280, 390])
         );
         await expect(hourglass).toBeVisible();
         await expect(hourglass).toHaveCSS("animation-name", width === 390 ? "none" : "spin");
-        await expect(status).not.toContainText("To trwa więcej niż zazwyczaj.");
+        await expect(status).not.toContainText("To trwa dłużej niż zazwyczaj.");
         await page.clock.fastForward(60_001);
         await expect(status).toHaveText(
-          "To trwa więcej niż zazwyczaj. Model przetwarza odpowiedzi. Dziękujemy za cierpliwość.",
+          "To trwa dłużej niż zazwyczaj. Model przetwarza odpowiedzi. Dziękujemy za cierpliwość.",
         );
         await expect(hourglass).toBeVisible();
         await route.fulfill({

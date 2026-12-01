@@ -200,7 +200,7 @@ export function OptionalTestPanel({ application }: { application: Application })
             {generating ? (
               <InterviewWaitIndicator>
                 {longWait
-                  ? "To trwa więcej niż zazwyczaj. Model przetwarza odpowiedzi. Dziękujemy za cierpliwość."
+                  ? "To trwa dłużej niż zazwyczaj. Model przetwarza odpowiedzi. Dziękujemy za cierpliwość."
                   : "AI przygotowuje propozycję pytań do testu. Przewidywany czas oczekiwania: minuta."}
               </InterviewWaitIndicator>
             ) : proposalError ? (
